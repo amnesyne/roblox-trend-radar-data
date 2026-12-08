@@ -1,5 +1,5 @@
 # Roblox Trend Radar cloud collector: public Roblox charts as a guest, hourly history.
-param([string]$Data='data/radar.json',[string]$Country='us',[string]$Device='all',[int]$Pages=2,[string]$Watch='9468765165',[int]$KeepDays=7,[int]$KeepSnaps=48)
+param([string]$Data='data/radar.json',[string]$Country='us',[string]$Device='all',[int]$Pages=2,[string]$Watch='9468765165',[int]$KeepDays=7,[int]$KeepSnaps=52,[string]$Archive='')
 $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
 $UA='RobloxTrendRadar-collector/1.0'
 $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); $nowMin=[int64][Math]::Floor($now/60000)
@@ -46,9 +46,9 @@ foreach($s in $sorts){
   for($p=1;$p -lt $Pages -and $nt;$p++){
     try{ $r=Get-J ("${EX}get-sort-content?sessionId=$SID&sortId=$($s.sortId)&device=$Device&country=$Country&pageToken="+[uri]::EscapeDataString($nt)); $list+=@($r.games); $nt=$r.nextPageToken }catch{ Write-Warning $_; break }
   }
-  $ids=New-Object System.Collections.ArrayList
-  foreach($g in $list){ $id=[int64]$g.universeId; if($id -and -not $ids.Contains($id)){ [void]$ids.Add($id); $inChart["$id"]=1 } }
-  if($ids.Count){ $snap[$s.sortId]=[ordered]@{name=$s.sortDisplayName;info="$($s.topicLayoutData.infoText)";ids=@($ids)} }
+  $ids=New-Object System.Collections.ArrayList; $pl=New-Object System.Collections.ArrayList
+  foreach($g in $list){ $id=[int64]$g.universeId; if($id -and -not $ids.Contains($id)){ [void]$ids.Add($id); [void]$pl.Add([int64]$g.playerCount); $inChart["$id"]=1 } }
+  if($ids.Count){ $snap[$s.sortId]=[ordered]@{name=$s.sortDisplayName;info="$($s.topicLayoutData.infoText)";ids=@($ids);p=@($pl)} }
 }
 Write-Output "sorts: $($snap.Count), chart games: $($inChart.Count)"
 # tracked: charts + watch + young games seen in the last 7 days
@@ -81,6 +81,33 @@ foreach($k in @($games.Keys)){ $h=$games[$k].h
   if(-not $h.Count){ $games.Remove($k) } }
 [void]$snaps.Add([ordered]@{t=$now;sorts=$snap})
 while($snaps.Count -gt $KeepSnaps){ $snaps.RemoveAt(0) }
+# archive: every finished UTC day -> <Archive>/<yyyy-MM-dd>.json.gz (written once, never changed)
+function Get-Props($x){ if($x -is [System.Collections.IDictionary]){ foreach($e in $x.GetEnumerator()){ [pscustomobject]@{Name=$e.Key;Value=$e.Value} } } else { $x.PSObject.Properties } }
+if($Archive){
+  New-Item -ItemType Directory -Force $Archive | Out-Null
+  $today=[DateTimeOffset]::FromUnixTimeMilliseconds($now).UtcDateTime.ToString('yyyy-MM-dd')
+  $byDay=@{}
+  foreach($s in $snaps){ $d=[DateTimeOffset]::FromUnixTimeMilliseconds([int64]$s.t).UtcDateTime.ToString('yyyy-MM-dd')
+    if($d -lt $today){ if(-not $byDay[$d]){ $byDay[$d]=New-Object System.Collections.ArrayList }; [void]$byDay[$d].Add($s) } }
+  foreach($d in $byDay.Keys){
+    $file=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath((Join-Path $Archive "$d.json.gz"))
+    if(Test-Path $file){ continue }
+    $seen=@{}; $out=New-Object System.Collections.ArrayList
+    foreach($s in ($byDay[$d] | Sort-Object { [int64]$_.t })){
+      $so=[ordered]@{}
+      foreach($pp in (Get-Props $s.sorts)){ $v=$pp.Value; $e=[ordered]@{name=$v.name;ids=@($v.ids)}; if($v.p){ $e.p=@($v.p) }; $so[$pp.Name]=$e; foreach($id in @($v.ids)){ $seen["$id"]=1 } }
+      [void]$out.Add([ordered]@{t=[int64]$s.t;sorts=$so})
+    }
+    $gm=[ordered]@{}; foreach($id in $seen.Keys){ $gg=$games[$id]; if($gg){ $gm[$id]=@($gg.name,$gg.g1,$gg.g2,$gg.created,$gg.placeId,$gg.creator) } }
+    $json=ConvertTo-Json -InputObject ([ordered]@{d=$d;dev=$Device;cc=$Country;snaps=@($out);g=$gm}) -Depth 8 -Compress
+    $bytes=[Text.Encoding]::UTF8.GetBytes($json); $fs=[IO.File]::Create($file)
+    $gz=New-Object IO.Compression.GZipStream($fs,[IO.Compression.CompressionLevel]::Optimal); $gz.Write($bytes,0,$bytes.Length); $gz.Close(); $fs.Close()
+    Write-Output "archived $d : $($out.Count) snaps, $($bytes.Length) -> $((Get-Item $file).Length) bytes"
+  }
+  $dates=@(Get-ChildItem $Archive -Filter '*.json.gz' | ForEach-Object { $_.Name.Substring(0,10) } | Sort-Object)
+  $idx=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath((Join-Path $Archive 'index.json'))
+  [IO.File]::WriteAllText($idx,(ConvertTo-Json -InputObject $dates -Compress),(New-Object Text.UTF8Encoding $false))
+}
 # write
 $sb=New-Object System.Text.StringBuilder
 [void]$sb.Append('{"v":1,"t":'+$now+',"dev":"'+$Device+'","cc":"'+$Country+'","snaps":')
