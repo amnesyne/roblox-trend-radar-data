@@ -54,6 +54,10 @@ Write-Output "sorts: $($snap.Count), chart games: $($inChart.Count)"
 # tracked: charts + watch + young games seen in the last 7 days
 $track=@{}; foreach($k in $inChart.Keys){ $track[$k]=1 }
 foreach($w in ($Watch -split ',')){ if($w.Trim()){ $track[$w.Trim()]=1 } }
+# starred games from the radar (watch.txt in the repo root, one universe id per line)
+if(Test-Path 'watch.txt'){ $nw=0
+  foreach($w in ((Get-Content 'watch.txt' -Raw) -split '[^0-9]+')){ if($w -and $w.Length -le 15 -and $nw -lt 1000){ $track[$w]=1; $nw++ } }
+  Write-Output "watch.txt: $nw games" }
 foreach($k in $games.Keys){ $g=$games[$k]
   $c=$null; try{ $c=[DateTimeOffset]::Parse($g.created).ToUnixTimeMilliseconds() }catch{}
   if($c -and ($now-$c) -lt 90*86400000 -and $g.ls -and ($now-[int64]$g.ls) -lt 7*86400000){ $track[$k]=1 } }
